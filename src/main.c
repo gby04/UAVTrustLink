@@ -296,12 +296,12 @@ int main(void)
     memset(&session_a, 0, sizeof(session_a));
     memset(&session_b, 0, sizeof(session_b));
     APP_CHECK(sm2_pki_secure_session_init(&session_a,
-                  SM2_AUTH_AEAD_MODE_SM4_GCM, key_a, sizeof(key_a), context_a,
+                  SM2_AUTH_AEAD_MODE_SM4_CCM, key_a, sizeof(key_a), context_a,
                   sizeof(context_a), SM2_PKI_SESSION_ROLE_INITIATOR)
             == SM2_PKI_SUCCESS,
         "initialize Drone A secure channel");
     APP_CHECK(sm2_pki_secure_session_init(&session_b,
-                  SM2_AUTH_AEAD_MODE_SM4_GCM, key_b, sizeof(key_b), context_b,
+                  SM2_AUTH_AEAD_MODE_SM4_CCM, key_b, sizeof(key_b), context_b,
                   sizeof(context_b), SM2_PKI_SESSION_ROLE_RESPONDER)
             == SM2_PKI_SUCCESS,
         "initialize Drone B secure channel");
