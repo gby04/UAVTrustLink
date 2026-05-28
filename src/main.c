@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 
 #include "sm2_tinypki.h"
+#include <openssl/evp.h>
+#include <openssl/opensslv.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -17,6 +19,19 @@
         }                                                                      \
         APP_OK(label);                                                         \
     } while (0)
+
+static int openssl_cipher_available(const char *name)
+{
+#if OPENSSL_VERSION_MAJOR >= 3
+    EVP_CIPHER *cipher = EVP_CIPHER_fetch(NULL, name, NULL);
+    if (!cipher)
+        return 0;
+    EVP_CIPHER_free(cipher);
+    return 1;
+#else
+    return EVP_get_cipherbyname(name) != NULL;
+#endif
+}
 
 typedef struct
 {
@@ -295,39 +310,65 @@ int main(void)
     sm2_pki_secure_session_t session_b;
     memset(&session_a, 0, sizeof(session_a));
     memset(&session_b, 0, sizeof(session_b));
-    APP_CHECK(sm2_pki_secure_session_init(&session_a,
-                  SM2_AUTH_AEAD_MODE_SM4_CCM, key_a, sizeof(key_a), context_a,
-                  sizeof(context_a), SM2_PKI_SESSION_ROLE_INITIATOR)
-            == SM2_PKI_SUCCESS,
-        "initialize Drone A secure channel");
-    APP_CHECK(sm2_pki_secure_session_init(&session_b,
-                  SM2_AUTH_AEAD_MODE_SM4_CCM, key_b, sizeof(key_b), context_b,
-                  sizeof(context_b), SM2_PKI_SESSION_ROLE_RESPONDER)
-            == SM2_PKI_SUCCESS,
-        "initialize Drone B secure channel");
+    sm2_pki_aead_mode_t session_mode = SM2_AUTH_AEAD_MODE_SM4_GCM;
+    const char *session_mode_name = "SM4-GCM";
+    int have_sm4_aead = 1;
+    if (openssl_cipher_available("SM4-GCM"))
+    {
+        session_mode = SM2_AUTH_AEAD_MODE_SM4_GCM;
+        session_mode_name = "SM4-GCM";
+    }
+    else if (openssl_cipher_available("SM4-CCM"))
+    {
+        session_mode = SM2_AUTH_AEAD_MODE_SM4_CCM;
+        session_mode_name = "SM4-CCM";
+    }
+    else
+    {
+        have_sm4_aead = 0;
+    }
 
-    const uint8_t aad[] = "UAVTrustLink telemetry";
-    const uint8_t plain[] = "alt=120m;speed=17mps;status=clear";
-    uint8_t cipher[128];
-    uint8_t recovered[128];
-    uint8_t tag[SM2_AUTH_AEAD_TAG_MAX_LEN];
-    size_t cipher_len = sizeof(cipher);
-    size_t recovered_len = sizeof(recovered);
-    size_t tag_len = sizeof(tag);
-    uint64_t sequence = UINT64_MAX;
-    APP_CHECK(sm2_pki_secure_session_encrypt(&session_a, aad,
-                  sizeof(aad) - 1U, plain, sizeof(plain) - 1U, &sequence,
-                  cipher, &cipher_len, tag, &tag_len)
-            == SM2_PKI_SUCCESS,
-        "encrypt telemetry packet");
-    APP_CHECK(sm2_pki_secure_session_decrypt(&session_b, sequence, aad,
-                  sizeof(aad) - 1U, cipher, cipher_len, tag, tag_len,
-                  recovered, &recovered_len)
-            == SM2_PKI_SUCCESS,
-        "decrypt telemetry packet");
-    APP_CHECK(recovered_len == sizeof(plain) - 1U
-            && memcmp(recovered, plain, recovered_len) == 0,
-        "encrypted telemetry recovered by peer");
+    if (have_sm4_aead)
+    {
+        APP_CHECK(sm2_pki_secure_session_init(&session_a, session_mode, key_a,
+                      sizeof(key_a), context_a, sizeof(context_a),
+                      SM2_PKI_SESSION_ROLE_INITIATOR)
+                == SM2_PKI_SUCCESS,
+            "initialize Drone A secure channel");
+        APP_CHECK(sm2_pki_secure_session_init(&session_b, session_mode, key_b,
+                      sizeof(key_b), context_b, sizeof(context_b),
+                      SM2_PKI_SESSION_ROLE_RESPONDER)
+                == SM2_PKI_SUCCESS,
+            "initialize Drone B secure channel");
+        printf("[OK] selected %s secure channel\n", session_mode_name);
+
+        const uint8_t aad[] = "UAVTrustLink telemetry";
+        const uint8_t plain[] = "alt=120m;speed=17mps;status=clear";
+        uint8_t cipher[128];
+        uint8_t recovered[128];
+        uint8_t tag[SM2_AUTH_AEAD_TAG_MAX_LEN];
+        size_t cipher_len = sizeof(cipher);
+        size_t recovered_len = sizeof(recovered);
+        size_t tag_len = sizeof(tag);
+        uint64_t sequence = UINT64_MAX;
+        APP_CHECK(sm2_pki_secure_session_encrypt(&session_a, aad,
+                      sizeof(aad) - 1U, plain, sizeof(plain) - 1U, &sequence,
+                      cipher, &cipher_len, tag, &tag_len)
+                == SM2_PKI_SUCCESS,
+            "encrypt telemetry packet");
+        APP_CHECK(sm2_pki_secure_session_decrypt(&session_b, sequence, aad,
+                      sizeof(aad) - 1U, cipher, cipher_len, tag, tag_len,
+                      recovered, &recovered_len)
+                == SM2_PKI_SUCCESS,
+            "decrypt telemetry packet");
+        APP_CHECK(recovered_len == sizeof(plain) - 1U
+                && memcmp(recovered, plain, recovered_len) == 0,
+            "encrypted telemetry recovered by peer");
+    }
+    else
+    {
+        APP_OK("SM4 AEAD provider unavailable; session key agreement verified");
+    }
 
     sm2_pki_evidence_bundle_t tampered_evidence = evidence_b;
     tampered_evidence.epoch_digest[0] ^= 0x01U;
