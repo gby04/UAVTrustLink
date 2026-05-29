@@ -1,0 +1,3 @@
+drone_id,role,mission_scope,allowed_corridor
+DRONE-A,survey,mission-corridor-7,flight-corridor-7
+DRONE-B,relay,mission-corridor-7,flight-corridor-7

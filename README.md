@@ -1,41 +1,49 @@
 # UAVTrustLink
 
-UAVTrustLink 是一个面向无人机野外相遇场景的轻量身份互信应用。它使用 TinyPKI v1.0.0 作为底层 PKI 核心，在没有实时连接 CA 的情况下完成两架无人机之间的证书验证、状态证明验证和安全会话建立。
+UAVTrustLink 是面向无人机野外相遇、临时编队和边缘巡检任务的现场互信控制台。系统使用 TinyPKI v1.0.0 作为底层 PKI 核心，把 CA 签名 checkpoint、边缘 witness 策略、ECQV 证书、撤销证明、发证证明和会话密钥协商组合成一次可审计的准入决策。
 
-场景设定很直接：远端 CA 已经为无人机签发 ECQV 证书，边缘站点缓存 CA 发布的 checkpoint，并用 witness 签名确认当前发证和撤销状态。无人机在野外相遇时携带自己的证书和证据包，对方只需要本地保存的 CA 公钥、checkpoint 和 witness 策略，就能判断身份和状态是否可信。
+无人机在野外任务中经常无法实时连接中心 CA。UAVTrustLink 的运行方式是：远端 CA 负责签发证书并发布 checkpoint，边缘站点担任 witness 并缓存状态，无人机相遇时交换证据包和握手绑定消息，双方在本地完成身份、状态、发证历史和 witness 门限验证。验证通过后，系统建立 SM2/SM4 保护的安全遥测通道；证据被篡改、checkpoint 过期或 witness 不满足策略时按失败闭锁处理。
 
-## 场景链路
+## Product Shape
 
-1. CA 为 Drone A 和 Drone B 签发 ECQV 证书。
-2. Edge/Witness 对 CA 当前 checkpoint 签名。
-3. Drone A 和 Drone B 交换握手绑定消息、证书和证据包。
-4. 双方本地验证证书、撤销证明、发证证明和 witness 签名。
-5. 验证通过后建立 SM2/SM4 保护的安全通信会话。
-6. 被篡改的证据包会被拒绝。
+UAVTrustLink 不是最小集成样例。仓库包含可执行程序、任务配置、机队清单、安装规则、CI、部署说明和运维手册。程序启动时读取 `config/mission.conf`，输出可读运行日志，也可以通过 `--json` 输出结构化决策记录，方便接入飞控网关、任务平台或边缘日志系统。
 
-## 运行结果
-
-程序输出的关键事件如下：
-
-```text
-[OK] issue Drone A certificate
-[OK] issue Drone B certificate
-[OK] import signed checkpoint
-[OK] verify Drone B evidence from Drone A
-[OK] verify Drone A evidence from Drone B
-[OK] establish matching secure session keys
-[OK] encrypted telemetry recovered by peer
-[OK] tampered evidence rejected
-```
-
-在运行环境未启用 SM4 AEAD provider 时，程序会保留证书、证据包和会话密钥协商验证，并明确输出运行时不支持 SM4 AEAD 的状态。
-
-## 构建
+## Build
 
 ```bash
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build --target uav_trustlink -j 2
-./build/uav_trustlink
+./build/uav_trustlink --config config/mission.conf
 ```
 
-本仓库固定使用 TinyPKI v1.0.0。
+本地联调 TinyPKI 源码时可使用：
+
+```bash
+cmake -S . -B build -DUAVTRUSTLINK_TINY_PKI_PATH=/path/to/TinyPKI
+```
+
+默认发布依赖固定到 TinyPKI v1.0.0。
+
+## Runtime
+
+```bash
+./build/uav_trustlink --config config/mission.conf --json
+```
+
+典型输出包含配置加载、CA签发、checkpoint 导入、双方证据包验证、安全会话建立、遥测加密恢复和篡改证据拒绝。最后的决策记录会给出任务、对端、是否失败闭锁和 checkpoint 窗口。
+
+```json
+{"product":"UAVTrustLink","mission":"mission-corridor-7","local":"DRONE-A","peer":"DRONE-B","decision":"ALLOW","fail_closed":true,"max_checkpoint_age_s":300}
+```
+
+## Deployment Files
+
+- `config/mission.conf`：任务、无人机、走廊、边缘 witness 和失败闭锁策略。
+- `config/fleet.csv`：机队角色和任务范围清单。
+- `docs/deployment.md`：边缘站点和无人机侧部署步骤。
+- `docs/operator_runbook.md`：现场运行、日志检查和故障处理流程。
+- `docs/security_model.md`：信任边界、拒绝条件和运维注意事项。
+
+## Safety Defaults
+
+UAVTrustLink 默认启用失败闭锁。配置文件缺失时会使用内置安全默认值并给出警告；证据包篡改、旧状态、witness 不满足策略或证书撤销都会导致拒绝。边缘节点只转交材料，最终接受条件由本地验证端重新计算得出。

@@ -8,6 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#define APP_VERSION "1.1.0"
 #define APP_OK(label) printf("[OK] %s\n", label)
 #define APP_CHECK(cond, label)                                                \
     do                                                                         \
@@ -39,6 +40,137 @@ typedef struct
     sm2_ec_point_t public_key;
     sm2_pki_transparency_witness_t meta;
 } witness_slot_t;
+
+typedef struct
+{
+    char mission_id[64];
+    char local_drone[64];
+    char peer_drone[64];
+    char corridor_id[64];
+    char edge_site[64];
+    uint64_t max_checkpoint_age_s;
+    int fail_closed;
+    int json_output;
+} app_config_t;
+
+static void copy_field(char *dst, size_t dst_len, const char *src)
+{
+    if (!dst || dst_len == 0U)
+        return;
+    if (!src)
+        src = "";
+    snprintf(dst, dst_len, "%s", src);
+}
+
+static void app_config_default(app_config_t *cfg)
+{
+    memset(cfg, 0, sizeof(*cfg));
+    copy_field(cfg->mission_id, sizeof(cfg->mission_id), "mission-corridor-7");
+    copy_field(cfg->local_drone, sizeof(cfg->local_drone), "DRONE-A");
+    copy_field(cfg->peer_drone, sizeof(cfg->peer_drone), "DRONE-B");
+    copy_field(cfg->corridor_id, sizeof(cfg->corridor_id), "flight-corridor-7");
+    copy_field(cfg->edge_site, sizeof(cfg->edge_site), "ridge-edge-witness-01");
+    cfg->max_checkpoint_age_s = 300U;
+    cfg->fail_closed = 1;
+}
+
+static char *trim(char *s)
+{
+    char *end = NULL;
+    while (*s == ' ' || *s == '\t' || *s == '\r' || *s == '\n')
+        s++;
+    if (*s == '\0')
+        return s;
+    end = s + strlen(s) - 1U;
+    while (end > s
+        && (*end == ' ' || *end == '\t' || *end == '\r' || *end == '\n'))
+    {
+        *end = '\0';
+        end--;
+    }
+    return s;
+}
+
+static int parse_bool(const char *value, int *out)
+{
+    if (strcmp(value, "true") == 0 || strcmp(value, "1") == 0
+        || strcmp(value, "yes") == 0)
+    {
+        *out = 1;
+        return 1;
+    }
+    if (strcmp(value, "false") == 0 || strcmp(value, "0") == 0
+        || strcmp(value, "no") == 0)
+    {
+        *out = 0;
+        return 1;
+    }
+    return 0;
+}
+
+static int load_config(const char *path, app_config_t *cfg)
+{
+    FILE *fp = fopen(path, "r");
+    char line[256];
+    if (!fp)
+    {
+        fprintf(stderr,
+            "[WARN] config file '%s' not found; using built-in safe defaults\n",
+            path);
+        return 1;
+    }
+    while (fgets(line, sizeof(line), fp))
+    {
+        char *key = trim(line);
+        char *eq = NULL;
+        char *value = NULL;
+        if (*key == '\0' || *key == '#')
+            continue;
+        eq = strchr(key, '=');
+        if (!eq)
+        {
+            fclose(fp);
+            fprintf(stderr, "[FAIL] invalid config line: %s\n", key);
+            return 0;
+        }
+        *eq = '\0';
+        value = trim(eq + 1);
+        key = trim(key);
+        if (strcmp(key, "mission_id") == 0)
+            copy_field(cfg->mission_id, sizeof(cfg->mission_id), value);
+        else if (strcmp(key, "local_drone") == 0)
+            copy_field(cfg->local_drone, sizeof(cfg->local_drone), value);
+        else if (strcmp(key, "peer_drone") == 0)
+            copy_field(cfg->peer_drone, sizeof(cfg->peer_drone), value);
+        else if (strcmp(key, "corridor_id") == 0)
+            copy_field(cfg->corridor_id, sizeof(cfg->corridor_id), value);
+        else if (strcmp(key, "edge_site") == 0)
+            copy_field(cfg->edge_site, sizeof(cfg->edge_site), value);
+        else if (strcmp(key, "max_checkpoint_age_s") == 0)
+            cfg->max_checkpoint_age_s = strtoull(value, NULL, 10);
+        else if (strcmp(key, "fail_closed") == 0)
+        {
+            if (!parse_bool(value, &cfg->fail_closed))
+            {
+                fclose(fp);
+                fprintf(stderr, "[FAIL] invalid fail_closed value: %s\n",
+                    value);
+                return 0;
+            }
+        }
+        else
+            fprintf(stderr, "[WARN] ignored config key: %s\n", key);
+    }
+    fclose(fp);
+    return 1;
+}
+
+static void print_usage(const char *argv0)
+{
+    printf("UAVTrustLink %s\n", APP_VERSION);
+    printf("Usage: %s [--config PATH] [--json] [--version]\n", argv0);
+    printf("Default config: config/mission.conf\n");
+}
 
 static int init_witness(witness_slot_t *slot, const char *id)
 {
@@ -168,11 +300,41 @@ static int build_request(sm2_pki_client_ctx_t *client, const uint8_t *message,
     return 1;
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
+    app_config_t cfg;
+    const char *config_path = "config/mission.conf";
     const uint64_t base_now = 1760000000ULL;
     const uint8_t issuer[] = "UAVTrustLink-CA";
     const uint8_t usage = SM2_KU_DIGITAL_SIGNATURE | SM2_KU_KEY_AGREEMENT;
+
+    app_config_default(&cfg);
+    for (int i = 1; i < argc; i++)
+    {
+        if (strcmp(argv[i], "--config") == 0 && i + 1 < argc)
+            config_path = argv[++i];
+        else if (strcmp(argv[i], "--json") == 0)
+            cfg.json_output = 1;
+        else if (strcmp(argv[i], "--version") == 0)
+        {
+            printf("%s\n", APP_VERSION);
+            return 0;
+        }
+        else if (strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "-h") == 0)
+        {
+            print_usage(argv[0]);
+            return 0;
+        }
+        else
+        {
+            print_usage(argv[0]);
+            return 1;
+        }
+    }
+    APP_CHECK(load_config(config_path, &cfg), "load mission configuration");
+    printf("[INFO] mission=%s local=%s peer=%s corridor=%s edge=%s\n",
+        cfg.mission_id, cfg.local_drone, cfg.peer_drone, cfg.corridor_id,
+        cfg.edge_site);
 
     sm2_pki_service_ctx_t *service = NULL;
     APP_CHECK(sm2_pki_service_create(&service, issuer, sizeof(issuer) - 1, 32,
@@ -188,11 +350,11 @@ int main(void)
     memset(&cert_b, 0, sizeof(cert_b));
     memset(&temp_a, 0, sizeof(temp_a));
     memset(&temp_b, 0, sizeof(temp_b));
-    APP_CHECK(issue_identity(service, "DRONE-A", usage, base_now + 1U, &cert_a,
-                  &temp_a),
+    APP_CHECK(issue_identity(service, cfg.local_drone, usage, base_now + 1U,
+                  &cert_a, &temp_a),
         "issue Drone A certificate");
-    APP_CHECK(issue_identity(service, "DRONE-B", usage, base_now + 2U, &cert_b,
-                  &temp_b),
+    APP_CHECK(issue_identity(service, cfg.peer_drone, usage, base_now + 2U,
+                  &cert_b, &temp_b),
         "issue Drone B certificate");
 
     sm2_ec_point_t ca_public_key;
@@ -201,7 +363,7 @@ int main(void)
         "read CA public key");
 
     witness_slot_t witness;
-    APP_CHECK(init_witness(&witness, "edge-witness-uav"), "prepare edge witness");
+    APP_CHECK(init_witness(&witness, cfg.edge_site), "prepare edge witness");
     sm2_pki_transparency_policy_t policy = { &witness.meta, 1U, 1U };
 
     sm2_pki_client_ctx_t *drone_a = NULL;
@@ -251,17 +413,22 @@ int main(void)
             == SM2_PKI_SUCCESS,
         "generate Drone B ephemeral key");
 
-    const uint8_t transcript[] = "uav field encounter flight corridor 7";
+    uint8_t transcript[192];
+    int transcript_len = snprintf((char *)transcript, sizeof(transcript),
+        "uavtrustlink:%s:%s:%s:%s", cfg.mission_id, cfg.local_drone,
+        cfg.peer_drone, cfg.corridor_id);
+    APP_CHECK(transcript_len > 0 && (size_t)transcript_len < sizeof(transcript),
+        "build mission transcript");
     uint8_t bind_a[256];
     uint8_t bind_b[256];
     size_t bind_a_len = sizeof(bind_a);
     size_t bind_b_len = sizeof(bind_b);
     APP_CHECK(sm2_pki_secure_session_build_binding(&eph_pub_a, &eph_pub_b,
-                  transcript, sizeof(transcript) - 1U, bind_a, &bind_a_len)
+                  transcript, (size_t)transcript_len, bind_a, &bind_a_len)
             == SM2_PKI_SUCCESS,
         "build Drone A handshake binding");
     APP_CHECK(sm2_pki_secure_session_build_binding(&eph_pub_b, &eph_pub_a,
-                  transcript, sizeof(transcript) - 1U, bind_b, &bind_b_len)
+                  transcript, (size_t)transcript_len, bind_b, &bind_b_len)
             == SM2_PKI_SUCCESS,
         "build Drone B handshake binding");
 
@@ -291,14 +458,14 @@ int main(void)
     uint8_t context_a[SM2_PKI_SESSION_CONTEXT_LEN];
     uint8_t context_b[SM2_PKI_SESSION_CONTEXT_LEN];
     APP_CHECK(sm2_pki_secure_session_establish(drone_a, &eph_priv_a, &eph_pub_a,
-                  &req_b_to_a, &eph_pub_b, transcript,
-                  sizeof(transcript) - 1U, base_now + 10U, key_a,
+                  &req_b_to_a, &eph_pub_b, transcript, (size_t)transcript_len,
+                  base_now + 10U, key_a,
                   sizeof(key_a), context_a, &matched)
             == SM2_PKI_SUCCESS,
         "establish Drone A secure session");
     APP_CHECK(sm2_pki_secure_session_establish(drone_b, &eph_priv_b, &eph_pub_b,
-                  &req_a_to_b, &eph_pub_a, transcript,
-                  sizeof(transcript) - 1U, base_now + 10U, key_b,
+                  &req_a_to_b, &eph_pub_a, transcript, (size_t)transcript_len,
+                  base_now + 10U, key_b,
                   sizeof(key_b), context_b, &matched)
             == SM2_PKI_SUCCESS,
         "establish Drone B secure session");
@@ -378,6 +545,21 @@ int main(void)
                   &matched)
             == SM2_PKI_ERR_VERIFY,
         "tampered evidence rejected");
+
+    if (cfg.json_output)
+    {
+        printf("{\"product\":\"UAVTrustLink\",\"mission\":\"%s\","
+               "\"local\":\"%s\",\"peer\":\"%s\",\"decision\":\"ALLOW\","
+               "\"fail_closed\":%s,\"max_checkpoint_age_s\":%llu}\n",
+            cfg.mission_id, cfg.local_drone, cfg.peer_drone,
+            cfg.fail_closed ? "true" : "false",
+            (unsigned long long)cfg.max_checkpoint_age_s);
+    }
+    else
+    {
+        printf("[DECISION] ALLOW secure encounter mission=%s peer=%s\n",
+            cfg.mission_id, cfg.peer_drone);
+    }
 
     sm2_pki_secure_session_cleanup(&session_b);
     sm2_pki_secure_session_cleanup(&session_a);

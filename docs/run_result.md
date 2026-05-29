@@ -1,12 +1,29 @@
 # Run Result
 
-一次成功运行表示 Drone A 和 Drone B 已经完成以下动作：
+The following result was produced with:
 
-- 完成 ECQV 证书签发和导入。
-- 导入 CA checkpoint 和 witness 签名。
-- 交换证据包并完成本地验证。
-- 派生相同的会话密钥和会话上下文。
-- 使用 SM4-GCM 加密遥测载荷，并由对端解密恢复。
-- 拒绝被篡改的证据包。
+```bash
+./build-product-mingw/uav_trustlink.exe --config config/mission.conf --json
+```
 
-该结果说明边缘节点提供的是可验证材料，而不是验证结论。
+Key events:
+
+```text
+[OK] load mission configuration
+[INFO] mission=mission-corridor-7 local=DRONE-A peer=DRONE-B corridor=flight-corridor-7 edge=ridge-edge-witness-01
+[OK] build edge-signed checkpoint
+[OK] verify Drone B evidence from Drone A
+[OK] verify Drone A evidence from Drone B
+[OK] establish matching secure session keys
+[OK] selected SM4-GCM secure channel
+[OK] encrypted telemetry recovered by peer
+[OK] tampered evidence rejected
+```
+
+Structured decision:
+
+```json
+{"product":"UAVTrustLink","mission":"mission-corridor-7","local":"DRONE-A","peer":"DRONE-B","decision":"ALLOW","fail_closed":true,"max_checkpoint_age_s":300}
+```
+
+The result shows the operational path expected in a field deployment: mission configuration is loaded first, the edge witness checkpoint is imported, both aircraft validate each other's evidence, a protected session is established, and tampered evidence is rejected before any trust decision is accepted.
